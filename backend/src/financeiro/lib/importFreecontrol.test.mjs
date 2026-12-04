@@ -184,4 +184,38 @@ describe('receberLoteFreecontrol', () => {
     assert.equal(pool.despesas[0].valor, 180)
     assert.equal(pool.despesas[0].empresa_origem_id, 'emp-1')
   })
+
+  it('Big King e Mega King não caem na King Assessoria', async () => {
+    const empresas = [
+      { id: 'king', apelido: 'KING', razao_social: 'KING ASSESSORIA E CONSULTORIA EMPRESARIAL LTDA', tipo: 'holding' },
+      { id: 'big', apelido: 'BIG KING', razao_social: 'BIG KING ASSESSORIA LTDA', tipo: 'holding' },
+      { id: 'mega', apelido: 'MEGA KING', razao_social: 'MEGA KING ASSESSORIA LTDA', tipo: 'holding' },
+      { id: 'esc', apelido: 'ESCUDEIRO', razao_social: 'ESCUDEIRO ALVIM', tipo: 'loja' },
+    ]
+    const pool = memPool({ empresas })
+    const r = await receberLoteFreecontrol(pool, reqLote([
+      {
+        secao: 'BIG KING',
+        descricao: 'FREE Folha Big',
+        valor: 40,
+        pagamento: 'FOLHA',
+        alocacao: 'BIG KING',
+      },
+      {
+        secao: 'ESCUDEIRO ALVIM',
+        descricao: 'FREE Pix Taquari',
+        valor: 25,
+        pagamento: 'PIX',
+        pix_key: '61999999999',
+        alocacao: 'MEGA KING',
+      },
+    ]), env)
+    assert.equal(r.criadas, 2)
+    const folha = pool.despesas.find((d) => d.descricao === 'Folha Big')
+    const pix = pool.despesas.find((d) => d.descricao === 'Pix Taquari')
+    assert.equal(folha.empresa_origem_id, 'big')
+    assert.equal(folha.empresa_registro_id, 'big')
+    assert.equal(pix.empresa_origem_id, 'esc')
+    assert.equal(pix.empresa_registro_id, 'mega')
+  })
 })

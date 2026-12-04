@@ -188,12 +188,7 @@ function resolverEmpresa(empresas, secao, loja) {
     if (exato) return exato
   }
   for (const alvo of candidatos.filter(Boolean)) {
-    const hit = empresas.find((e) => {
-      const a = norm(e.apelido)
-      const r = norm(e.razao_social)
-      return (a && (a === alvo || a.includes(alvo) || alvo.includes(a)))
-        || (r && (r === alvo || r.includes(alvo) || alvo.includes(r)))
-    })
+    const hit = melhorEmpresa(empresas, alvo)
     if (hit) return hit
   }
   const bk = String(loja || '').match(/\b(\d{4,6})\b/)
@@ -213,13 +208,28 @@ function resolverEmpresa(empresas, secao, loja) {
   return null
 }
 
+/** Casa o nome mais específico. "BIG KING" não pode cair na empresa "KING". */
+function melhorEmpresa(empresas, alvo) {
+  let best = null
+  let bestLen = -1
+  for (const e of empresas) {
+    for (const nome of [norm(e.apelido), norm(e.razao_social)].filter(Boolean)) {
+      if (nome === alvo) return e
+      if (!nome.includes(alvo) && !alvo.includes(nome)) continue
+      const len = Math.min(nome.length, alvo.length)
+      if (len > bestLen) {
+        best = e
+        bestLen = len
+      }
+    }
+  }
+  return best
+}
+
 function resolverRegistro(empresas, alocacao) {
   const a = norm(alocacao)
   if (!a) return null
-  if (a.includes('KING') && !a.includes('SUPER')) {
-    return empresas.find((e) => norm(e.apelido).includes('KING') && !norm(e.apelido).includes('SUPER')) || null
-  }
-  if (a.includes('SUPER') || a.includes('SK')) {
+  if (a === 'SK' || a === 'SUPERK') {
     return empresas.find((e) => {
       const n = norm(e.apelido)
       return n.includes('SUPER') || n === 'SK' || n.includes('SUPER KING')
