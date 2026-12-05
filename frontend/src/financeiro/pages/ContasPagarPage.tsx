@@ -195,6 +195,14 @@ function periodoAtual() {
   return { de: dataLocal(inicio), ate: dataLocal(fim) }
 }
 
+function addDaysYmd(ymd: string, days: number) {
+  const [y, m, d] = String(ymd || '').split('-').map(Number)
+  if (!y || !m || !d) return ymd
+  const base = new Date(y, m - 1, d)
+  base.setDate(base.getDate() + days)
+  return dataLocal(base)
+}
+
 function arquivoBase64(buffer: ArrayBuffer) {
   const bytes = new Uint8Array(buffer)
   let binario = ''
@@ -244,6 +252,13 @@ export function ContasPagarPage() {
   const [valorDono, setValorDono] = useState<Despesa | null>(null)
   const [valorDonoTexto, setValorDonoTexto] = useState('')
   const [salvandoDono, setSalvandoDono] = useState(false)
+  const [pendenciasAberto, setPendenciasAberto] = useState(false)
+  const [pendenciasSelecionadas, setPendenciasSelecionadas] = useState<Record<string, boolean>>({})
+  const [trazendoPendencias, setTrazendoPendencias] = useState(false)
+  const [pendenciasFiltroDe, setPendenciasFiltroDe] = useState('')
+  const [pendenciasFiltroAte, setPendenciasFiltroAte] = useState('')
+  const [pendenciasBusca, setPendenciasBusca] = useState('')
+  const [pendenciasLoja, setPendenciasLoja] = useState('')
 
   const alterarStatusNf = async (ciclo: 'confirmada' | 'divergente' | 'nao_confirmada') => {
     if (!menuNf || somenteLeitura) return
@@ -404,6 +419,53 @@ export function ContasPagarPage() {
     return aparicoes.some((a) => !a.conta && cabe(a.vencimento))
   }), [naAgenda, de, ate])
 
+  const idsNoPeriodo = useMemo(() => new Set(noPeriodo.map((e) => e.id)), [noPeriodo])
+
+  const semanaAnterior = useMemo(() => ({
+    de: addDaysYmd(de, -7),
+    ate: addDaysYmd(ate, -7),
+  }), [de, ate])
+
+  const pendenciasBase = useMemo(() => {
+    return naAgenda.filter((e) => {
+      if (idsNoPeriodo.has(e.id)) return false
+      if (['paga', 'conciliada', 'cancelada'].includes(e.status)) return false
+      const venc = (e.vencimento || '').slice(0, 10)
+      if (!venc) return false
+      return !!de && venc < de
+    })
+  }, [naAgenda, idsNoPeriodo, de])
+
+  const pendenciasSemanaAnterior = useMemo(() => {
+    return pendenciasBase.filter((e) => {
+      const venc = (e.vencimento || '').slice(0, 10)
+      return venc >= semanaAnterior.de && venc <= semanaAnterior.ate
+    })
+  }, [pendenciasBase, semanaAnterior.de, semanaAnterior.ate])
+
+  const pendenciasNoIntervalo = useMemo(() => {
+    const deFiltro = pendenciasFiltroDe || semanaAnterior.de
+    const ateFiltro = pendenciasFiltroAte || semanaAnterior.ate
+    return pendenciasBase.filter((e) => {
+      const venc = (e.vencimento || '').slice(0, 10)
+      return !!venc && venc >= deFiltro && venc <= ateFiltro
+    })
+  }, [pendenciasBase, pendenciasFiltroDe, pendenciasFiltroAte, semanaAnterior.de, semanaAnterior.ate])
+
+  const pendenciasFiltradas = useMemo(() => {
+    const q = pendenciasBusca.trim().toLowerCase()
+    const qDigitos = q.replace(/\D/g, '')
+    return pendenciasNoIntervalo.filter((e) => {
+      if (pendenciasLoja && e.origem_id !== pendenciasLoja) return false
+      if (!q) return true
+      const texto = `${e.descricao} ${e.fornecedor ?? ''} ${e.origem} ${e.origem_razao ?? ''} ${e.plano ?? ''} ${e.numero_nf ?? ''}`.toLowerCase()
+      const nfDigitos = String(e.numero_nf || '').replace(/\D/g, '')
+      const bateTexto = texto.includes(q)
+      const bateNf = qDigitos.length >= 3 && nfDigitos.includes(qDigitos)
+      return bateTexto || bateNf
+    })
+  }, [pendenciasNoIntervalo, pendenciasBusca, pendenciasLoja])
+
   const linhas = useMemo(() => {
     const q = busca.trim().toLowerCase()
     const qDigitos = q.replace(/\D/g, '')
@@ -447,6 +509,56 @@ export function ContasPagarPage() {
   const aplicarCard = (alvo: 'Todas' | 'Pagas' | 'Vencidas') => {
     setFiltro((atual) => (atual === alvo ? 'Todas' : alvo))
     setPagina(0)
+  }
+
+  const abrirPendencias = () => {
+    setPendenciasFiltroDe(semanaAnterior.de)
+    setPendenciasFiltroAte(semanaAnterior.ate)
+    setPendenciasBusca('')
+    setPendenciasLoja('')
+    setPendenciasSelecionadas({})
+    setPendenciasAberto(true)
+  }
+
+  const todasFiltradasMarcadas = pendenciasFiltradas.length > 0
+    && pendenciasFiltradas.every((p) => pendenciasSelecionadas[p.id])
+  const pendenciasMarcadas = pendenciasFiltradas.filter((p) => pendenciasSelecionadas[p.id])
+
+  const alternarSelecaoFiltrada = () => {
+    setPendenciasSelecionadas((prev) => {
+      const next = { ...prev }
+      if (todasFiltradasMarcadas) {
+        for (const p of pendenciasFiltradas) delete next[p.id]
+        return next
+      }
+      for (const p of pendenciasFiltradas) next[p.id] = true
+      return next
+    })
+  }
+
+  const trazerPendenciasSelecionadas = async () => {
+    const ids = pendenciasFiltradas.filter((p) => pendenciasSelecionadas[p.id]).map((p) => p.id)
+    if (!ids.length) {
+      showToast(t('Selecione ao menos uma pendência.', 'Select at least one pending item.'), 'warning')
+      return
+    }
+    setTrazendoPendencias(true)
+    try {
+      const r = await api.trazerPendenciasSemana(ids, de, ate)
+      await carregar()
+      setPendenciasAberto(false)
+      const enviados = r.enviados?.length || 0
+      const bloqueados = r.bloqueados?.length || 0
+      setAviso(
+        bloqueados
+          ? t(`${enviados} pendência(s) trazida(s) · ${bloqueados} bloqueada(s).`, `${enviados} pending item(s) added · ${bloqueados} blocked.`)
+          : t(`${enviados} pendência(s) trazida(s) para a semana.`, `${enviados} pending item(s) added to this week.`),
+      )
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : t('Não trouxe as pendências.', 'Could not bring pending items.'), 'error')
+    } finally {
+      setTrazendoPendencias(false)
+    }
   }
 
   return (
@@ -572,6 +684,15 @@ export function ContasPagarPage() {
           ativo={filtro === 'Vencidas'}
           onClick={() => aplicarCard('Vencidas')}
         />
+        {pendenciasSemanaAnterior.length > 0 && (
+          <Resumo
+            cor="#B45309"
+            rotulo={t('Semana anterior', 'Previous week')}
+            valor={String(pendenciasSemanaAnterior.length)}
+            detalhe={t('em aberto · toque para trazer', 'open · tap to bring in')}
+            onClick={abrirPendencias}
+          />
+        )}
       </Stack>
 
       <Stack direction="row" spacing={0.75} sx={{ flexWrap: 'wrap' }}>
@@ -1246,6 +1367,147 @@ export function ContasPagarPage() {
             sx={finBtnContainedSx}
           >
             {t('Salvar', 'Save')}
+          </Button>
+        </DialogActions>
+      </Dialog>
+      <Dialog
+        open={pendenciasAberto}
+        onClose={() => { if (!trazendoPendencias) setPendenciasAberto(false) }}
+        fullWidth
+        maxWidth="md"
+        slotProps={{ paper: { sx: dialogEscuroPaper } }}
+      >
+        <DialogTitle sx={{ color: FIN_TEXT, pb: 0.5 }}>
+          {t('Pendências da semana anterior', 'Previous week pending items')}
+          <Typography component="div" sx={{ fontSize: 12.5, fontWeight: 500, color: FIN_MUTED, mt: 0.35 }}>
+            {t(
+              `Escolha o que entra na semana de ${dataBr(de)} a ${dataBr(ate)}.`,
+              `Choose what enters the week of ${dataBr(de)} to ${dataBr(ate)}.`,
+            )}
+          </Typography>
+        </DialogTitle>
+        <DialogContent sx={{ pt: 1.5 }}>
+          <Box
+            sx={{
+              display: 'grid',
+              gridTemplateColumns: { xs: '1fr', md: 'minmax(180px, 1fr) 300px 220px' },
+              gap: 1,
+              mb: 1,
+              alignItems: 'center',
+            }}
+          >
+            <TextField
+              size="small"
+              placeholder={t('Buscar fornecedor, loja ou NF', 'Search supplier, store or invoice')}
+              value={pendenciasBusca}
+              disabled={trazendoPendencias}
+              onChange={(ev) => setPendenciasBusca(ev.target.value)}
+              sx={finCampoSx}
+            />
+            <SeletorLojaFinanceiro
+              lojas={lojas}
+              value={pendenciasLoja}
+              incluirTodas
+              todasLabel={t('Todas as lojas', 'All stores')}
+              label=""
+              width="100%"
+              onChange={setPendenciasLoja}
+            />
+            <Box sx={{ ...finCalendarioWrapSx, width: '100%' }}>
+              <FiltroIntervaloDatasFrota
+                compacto
+                idioma={idioma}
+                permitirFuturo
+                dataInicio={pendenciasFiltroDe || semanaAnterior.de}
+                dataFim={pendenciasFiltroAte || semanaAnterior.ate}
+                onChangeInicio={setPendenciasFiltroDe}
+                onChangeFim={setPendenciasFiltroAte}
+              />
+            </Box>
+          </Box>
+          <Stack direction="row" sx={{ alignItems: 'center', justifyContent: 'space-between', mb: 0.75, minHeight: 28 }}>
+            <Typography sx={{ fontSize: 12, color: FIN_MUTED }}>
+              {pendenciasFiltradas.length === 1
+                ? t('1 título', '1 title')
+                : t(`${pendenciasFiltradas.length} títulos`, `${pendenciasFiltradas.length} titles`)}
+            </Typography>
+            <Button
+              size="small"
+              disabled={trazendoPendencias || !pendenciasFiltradas.length}
+              onClick={alternarSelecaoFiltrada}
+              sx={{ textTransform: 'none', fontSize: 12.5, fontWeight: 600, color: '#0D4ECC', minWidth: 0 }}
+            >
+              {todasFiltradasMarcadas
+                ? t('Limpar seleção', 'Clear selection')
+                : t('Selecionar estas', 'Select these')}
+            </Button>
+          </Stack>
+          <Stack spacing={0.5} sx={{ maxHeight: 420, overflow: 'auto', pr: 0.25 }}>
+            {pendenciasFiltradas.length === 0 ? (
+              <Typography sx={{ fontSize: 13, color: FIN_MUTED, py: 3, textAlign: 'center' }}>
+                {t('Nenhuma pendência nesse filtro.', 'No pending items for this filter.')}
+              </Typography>
+            ) : pendenciasFiltradas.map((e) => {
+              const marcada = !!pendenciasSelecionadas[e.id]
+              return (
+                <Box
+                  key={e.id}
+                  onClick={() => {
+                    if (trazendoPendencias) return
+                    setPendenciasSelecionadas((prev) => ({ ...prev, [e.id]: !prev[e.id] }))
+                  }}
+                  sx={{
+                    display: 'grid',
+                    gridTemplateColumns: '28px minmax(0, 1fr) auto',
+                    alignItems: 'center',
+                    columnGap: 0.75,
+                    border: `1px solid ${marcada ? 'rgba(27,110,243,0.45)' : FIN_BORDER}`,
+                    borderRadius: '10px',
+                    px: 0.75,
+                    py: 0.6,
+                    bgcolor: marcada ? 'rgba(27,110,243,0.06)' : FIN_SURFACE,
+                    cursor: trazendoPendencias ? 'default' : 'pointer',
+                  }}
+                >
+                  <Checkbox
+                    size="small"
+                    checked={marcada}
+                    disabled={trazendoPendencias}
+                    onClick={(ev) => ev.stopPropagation()}
+                    onChange={(ev) => setPendenciasSelecionadas((prev) => ({ ...prev, [e.id]: ev.target.checked }))}
+                    sx={{ p: 0.25 }}
+                  />
+                  <Box sx={{ minWidth: 0 }}>
+                    <Typography noWrap sx={{ fontSize: 13, fontWeight: 600, color: FIN_TEXT, lineHeight: 1.25 }}>
+                      {rotuloDescricao(e)}
+                    </Typography>
+                    <Typography noWrap sx={{ fontSize: 12, color: FIN_MUTED, lineHeight: 1.3 }}>
+                      {e.origem} · {dataBr(e.vencimento)}
+                    </Typography>
+                  </Box>
+                  <Typography sx={{ fontSize: 13, fontWeight: 650, color: FIN_TEXT, fontVariantNumeric: 'tabular-nums', pl: 1 }}>
+                    {brl(Number(e.valor))}
+                  </Typography>
+                </Box>
+              )
+            })}
+          </Stack>
+        </DialogContent>
+        <DialogActions sx={{ px: 2.5, pb: 2 }}>
+          <Button onClick={() => setPendenciasAberto(false)} disabled={trazendoPendencias} sx={{ color: FIN_MUTED }}>
+            {t('Fechar', 'Close')}
+          </Button>
+          <Button
+            variant="contained"
+            disabled={trazendoPendencias || !pendenciasMarcadas.length}
+            onClick={() => void trazerPendenciasSelecionadas()}
+            sx={finBtnContainedSx}
+          >
+            {trazendoPendencias
+              ? t('Trazendo…', 'Adding…')
+              : pendenciasMarcadas.length
+                ? t(`Trazer ${pendenciasMarcadas.length}`, `Add ${pendenciasMarcadas.length}`)
+                : t('Trazer selecionadas', 'Add selected')}
           </Button>
         </DialogActions>
       </Dialog>

@@ -1321,6 +1321,19 @@ export const api = {
       bloqueados: Array<{ id: string; motivo: string }>
     }
   },
+  trazerPendenciasSemana: async (ids: string[], de: string, ate: string) => {
+    const res = await financeFetch(`${apiRoot}/despesas/pendencias/trazer`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ ids, de, ate }),
+    })
+    const data = await res.json()
+    if (!res.ok) throw new Error(data.erro || 'Não trouxe as pendências')
+    return data as {
+      enviados: Array<{ id: string; status: string }>
+      bloqueados: Array<{ id: string; motivo: string }>
+    }
+  },
 }
 
 export const brl = (n: number) =>

@@ -5,7 +5,6 @@ import Typography from '@mui/material/Typography'
 import StorefrontOutlinedIcon from '@mui/icons-material/StorefrontOutlined'
 import type { SxProps, Theme } from '@mui/material/styles'
 import { assetUrl } from '../config/paths'
-import { ehLojaPopeyes } from '../components/escalas/escalaVisitasUtils'
 import type { Empresa } from './api'
 import {
   FIN_BORDER,
@@ -20,6 +19,12 @@ type Opcao = {
   nome: string
   detalhe: string
   todas?: boolean
+  popeyes?: boolean
+}
+
+function ehMarcaPopeyes(loja: Pick<Empresa, 'apelido' | 'razao_social'>) {
+  const texto = `${loja.apelido || ''} ${loja.razao_social || ''}`
+  return /POPEYES|POPYES|POPOYES|POP\s*VAL|POPVAL/i.test(texto)
 }
 
 type Props = {
@@ -60,7 +65,7 @@ function Marca({ opcao, size }: { opcao: Opcao | null; size: number }) {
   return (
     <Box sx={base}>
       <img
-        src={assetUrl(ehLojaPopeyes(opcao.nome) ? 'Popeyes.png' : 'BK_logo.png')}
+        src={assetUrl(opcao.popeyes ? 'Popeyes.png' : 'BK_logo.png')}
         alt=""
         width={size * 0.7}
         height={size * 0.7}
@@ -84,11 +89,15 @@ export default function SeletorLojaFinanceiro({
     ...(incluirTodas
       ? [{ id: '', nome: todasLabel, detalhe: `${lojas.length} lojas`, todas: true }]
       : []),
-    ...lojas.map((loja) => ({
-      id: loja.id,
-      nome: rotulo(loja),
-      detalhe: loja.bk_number ? `BK ${loja.bk_number}` : loja.razao_social || loja.cnpj || '',
-    })),
+    ...lojas.map((loja) => {
+      const popeyes = ehMarcaPopeyes(loja)
+      return {
+        id: loja.id,
+        nome: rotulo(loja),
+        popeyes,
+        detalhe: loja.bk_number && !popeyes ? `BK ${loja.bk_number}` : loja.razao_social || loja.cnpj || '',
+      }
+    }),
   ]
 
   const ids = new Set(lojas.map((l) => l.id))

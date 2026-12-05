@@ -1600,6 +1600,89 @@ export async function handleFinance(req, res) {
       })
       return send(res, 200, JSON.stringify({ enviados, bloqueados }))
     }
+    if (req.method === 'POST' && url.pathname === '/api/despesas/pendencias/trazer') {
+      const body = await readBody(req)
+      const ids = Array.isArray(body?.ids) ? body.ids.map(String).filter(Boolean) : []
+      const de = String(body?.de || '').slice(0, 10)
+      const ate = String(body?.ate || '').slice(0, 10)
+      if (!ids.length) return send(res, 400, JSON.stringify({ erro: 'Informe ao menos uma pendência.' }))
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(de) || !/^\d{4}-\d{2}-\d{2}$/.test(ate) || de > ate) {
+        return send(res, 400, JSON.stringify({ erro: 'Semana inválida para trazer pendências.' }))
+      }
+      const uuidOk = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+      const validos = []
+      const bloqueados = []
+      for (const id of ids) {
+        if (uuidOk.test(id)) validos.push(id)
+        else bloqueados.push({ id, motivo: 'Título inválido.' })
+      }
+      if (!validos.length) return send(res, 200, JSON.stringify({ enviados: [], bloqueados }))
+      const { rows } = await pool.query(
+        `select id::text as id, status, valor::float8 as valor,
+                coalesce(valor_face, valor)::float8 as valor_face,
+                coalesce(juros, 0)::float8 as juros,
+                coalesce(multa, 0)::float8 as multa
+         from despesas
+         where id = any($1::uuid[])`,
+        [validos],
+      )
+      const porId = new Map(rows.map((r) => [r.id, r]))
+      const enviados = []
+      const paraAtualizar = []
+      for (const id of validos) {
+        const d = porId.get(id)
+        if (!d) {
+          bloqueados.push({ id, motivo: 'Título não encontrado.' })
+          continue
+        }
+        if (['paga', 'conciliada', 'cancelada'].includes(d.status)) {
+          bloqueados.push({ id, motivo: `Já está ${d.status}.` })
+          continue
+        }
+        enviados.push({ id, status: d.status })
+        if (!['pronta', 'autorizada', 'enviada'].includes(d.status)) paraAtualizar.push(id)
+      }
+      if (paraAtualizar.length) {
+        await pool.query(
+          `update despesas
+           set status = 'pronta', pendente_inbox = false
+           where id = any($1::uuid[])
+             and status not in ('paga', 'conciliada', 'cancelada', 'pronta', 'autorizada', 'enviada')`,
+          [paraAtualizar],
+        )
+      }
+      if (enviados.length) {
+        await pool.query(
+          `insert into despesa_aparicoes (despesa_id, vencimento, valor, valor_face, juros, multa, conta)
+           select d.id::uuid, $2::date, d.valor::numeric, d.valor_face::numeric, d.juros::numeric, d.multa::numeric, false
+           from (
+             select id::text as id,
+                    valor::numeric as valor,
+                    coalesce(valor_face, valor)::numeric as valor_face,
+                    coalesce(juros, 0)::numeric as juros,
+                    coalesce(multa, 0)::numeric as multa
+             from despesas
+             where id = any($1::uuid[])
+               and status not in ('paga', 'conciliada', 'cancelada')
+           ) d
+           on conflict (despesa_id, vencimento) do update
+             set valor = excluded.valor,
+                 valor_face = excluded.valor_face,
+                 juros = excluded.juros,
+                 multa = excluded.multa,
+                 conta = false`,
+          [enviados.map((x) => x.id), de],
+        )
+      }
+      metaFinanceiro(req, {
+        acao: 'atualizar',
+        entidade: 'despesa_pendencias',
+        idReferencia: enviados[0]?.id || null,
+        descricao: `Trouxe ${enviados.length} pendência(s) para a semana`,
+        detalhes: { enviados: enviados.length, bloqueados: bloqueados.length, de, ate },
+      })
+      return send(res, 200, JSON.stringify({ enviados, bloqueados }))
+    }
     /** Altera status da NF na Agenda (confirmada / parcial / não confirmada). */
     {
       const mNf = url.pathname.match(/^\/api\/despesas\/([0-9a-f-]{36})\/nf-status$/i)
